@@ -1,0 +1,130 @@
+1.初始化环境脚本
+#!/bin/bash
+# Ubuntu 24.04 iptables防火墙环境初始化脚本
+# 功能：关闭冲突服务、安装必要工具、修复iptables路径
+
+# 切换root权限（若未切换）
+if [ "$(id -u)" -ne 0 ]; then
+    echo "请以root权限执行（sudo -i 后运行）"
+    exit 1
+fi
+
+# 1. 关闭冲突服务（ufw、nftables）
+echo "=== 关闭冲突服务 ==="
+systemctl stop ufw && systemctl disable ufw
+systemctl stop nftables && systemctl disable nftables
+
+# 2. 更新软件源并安装工具
+echo "=== 安装必要工具 ==="
+apt update -y
+apt install -y iptables iptables-persistent hping3 nmap net-tools apache2 curl
+
+# 3. 修复iptables路径（Ubuntu 24.04软链接问题）
+echo "=== 修复iptables路径 ==="
+rm -f /usr/sbin/iptables
+ln -s /usr/sbin/xtables-legacy-multi /usr/sbin/iptables
+
+# 4. 切换iptables为legacy模式
+echo "=== 切换iptables-legacy模式 ==="
+update-alternatives --install /usr/bin/iptables iptables /usr/sbin/iptables-legacy 300
+update-alternatives --set iptables /usr/sbin/iptables-legacy
+
+# 验证环境
+echo "=== 环境验证 ==="
+iptables --version
+systemctl status ufw nftables | grep "inactive"
+echo "环境初始化完成！"
+#!/bin/bash
+# Ubuntu 24.04 iptables防火墙核心规则配置脚本
+# 功能：实现访问控制、DDoS防护、日志记录
+
+# 切换root权限
+if [ "$(id -u)" -ne 0 ]; then
+    echo "请以root权限执行（sudo -i 后运行）"
+    exit 1
+fi
+
+
+2.iptables规则配置脚本
+# 1. 清空原有规则
+echo "=== 清空原有规则 ==="
+iptables -F && iptables -X && iptables -Z
+
+# 2. 设置默认策略（拒绝入站/转发，允许出站）
+echo "=== 设置默认安全策略 ==="
+iptables -P INPUT DROP
+iptables -P FORWARD DROP
+iptables -P OUTPUT ACCEPT
+
+# 3. 核心规则配置（正确顺序）
+echo "=== 配置核心防护规则 ==="
+# 允许已建立连接的响应流量
+iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+# 开放必要端口（SSH 22、HTTP 80）
+iptables -A INPUT -p tcp --dport 22 -j ACCEPT
+iptables -A INPUT -p tcp --dport 80 -j ACCEPT
+# Ping Flood防护（每秒最多10个ICMP包）
+iptables -A INPUT -p icmp --icmp-type echo-request -m limit --limit 10/s --limit-burst 10 -j ACCEPT
+iptables -A INPUT -p icmp --icmp-type echo-request -j DROP
+# SYN Flood防护（每秒最多20个SYN包）
+iptables -A INPUT -p tcp --syn -m limit --limit 20/s --limit-burst 20 -j ACCEPT
+iptables -A INPUT -p tcp --syn -j DROP
+# 允许本地回环接口（非ICMP流量）
+iptables -A INPUT -i lo -j ACCEPT
+# 日志记录（标记被阻断流量）
+iptables -A INPUT -j LOG --log-prefix "IPT_DROP: " --log-level 4
+
+# 4. 规则持久化（重启不丢失）
+echo "=== 保存规则 ==="
+netfilter-persistent save
+
+# 验证规则
+echo "=== 规则配置结果 ==="
+iptables -L -n
+echo "iptables规则配置完成！"
+
+3.辅助服务启动脚本
+#!/bin/bash
+# 启动HTTP服务（apache2）脚本
+# 功能：提供测试用Web服务
+
+# 切换root权限
+if [ "$(id -u)" -ne 0 ]; then
+    echo "请以root权限执行（sudo -i 后运行）"
+    exit 1
+fi
+
+# 启动apache2并设置开机自启
+echo "=== 启动apache2服务 ==="
+systemctl start apache2 && systemctl enable apache2
+
+# 验证服务状态
+echo "=== 服务状态验证 ==="
+systemctl status apache2 | grep "active (running)"
+if [ $? -eq 0 ]; then
+    echo "apache2服务启动成功！"
+else
+    echo "apache2服务启动失败，请执行：systemctl status apache2 查看错误"
+fi
+
+4.功能测试脚本
+#!/bin/bash
+# 防火墙功能测试脚本
+# 替换 YOUR_IP 为你的虚拟机外网IP（如192.168.98.131）
+
+YOUR_IP="192.168.98.131"  # ← 必须替换为你的外网IP！
+
+echo "=== 测试1：HTTP访问验证 ==="
+curl http://$YOUR_IP
+
+echo -e "\n=== 测试2：Ping Flood防护测试（高速发包） ==="
+ping $YOUR_IP -f -c 100
+
+echo -e "\n=== 测试3：端口过滤效果测试（扫描1-100端口） ==="
+nmap -p 1-100 $YOUR_IP
+
+echo -e "\n=== 测试4：日志记录验证（最近20条阻断日志） ==="
+grep "IPT_DROP" /var/log/syslog | tail -20
+
+echo -e "\n=== 测试5：性能监控（按q退出） ==="
+
